@@ -1,7 +1,7 @@
 import './style.css';
 import cardsJson from './cards.json';
-import { dialSVG, valueFromPointer, polar } from './dial.ts';
-import { chime, reveal } from './sound.ts';
+import { dialSVG, valueFromPointer, setNeedle } from './dial.ts';
+import { chime, reveal, click } from './sound.ts';
 import {
   TEAM_COLORS, WIN_SCORE, newGame, startGame, lockGuess, placeBet, nextTurn, drawCard, isCatchUpTurn,
   type GameState, type Team,
@@ -28,27 +28,28 @@ const save = () => localStorage.setItem(KEY, JSON.stringify(state));
 
 const esc = (t: string) => t.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const color = (t: Team) => TEAM_COLORS.find((c) => c.id === state.colors[t]) ?? TEAM_COLORS[t];
+const ICON = {
+  on: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg>',
+  off: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="m22 9-6 6M16 9l6 6"/></svg>',
+  shuffle: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg>',
+};
 const other = (t: Team): Team => (t === 0 ? 1 : 0);
 
-function banner(): string {
-  const t = state.turn;
-  const c = color(t);
-  const who = `${c.name} team`;
-  const msg: Record<string, string> = {
-    ready: `${who}: pick a Psychic. Everyone else, close your eyes, then the Psychic taps Reveal.`,
-    psychic: `Psychic: look at the target, then write a clue. Everyone else, keep your eyes closed.`,
-    guess: `${who}: discuss the clue, then slide the needle to where you think the target is.`,
-    bet: `${color(other(t)).name} team: is the target to the left or right of the needle?`,
-    reveal: `Here's where the target was.`,
-  };
-  const note = isCatchUpTurn(state) ? `<div class="note">Last chance! ${who} must catch up this turn.</div>` : '';
-  return `<div class="banner" style="--team:${c.hex}"><strong>${who}'s turn</strong><span>${msg[state.phase] ?? ''}</span>${note}</div>`;
+function lastChance(): string {
+  return isCatchUpTurn(state) ? '<div class="note">Last chance</div>' : '';
 }
 
-function scoreboard(): string {
-  return ([0, 1] as Team[]).map((t) =>
-    `<div class="score${state.turn === t && state.phase !== 'gameover' ? ' active' : ''}" style="--team:${color(t).hex}">
-      <span>${color(t).name}</span><b>${state.scores[t]}</b></div>`).join('');
+/** The team the screen is waiting on: the guessing team, or the other team while it bets. */
+function actingTeam(): Team {
+  return state.phase === 'bet' ? other(state.turn) : state.turn;
+}
+
+function meter(t: Team): string {
+  const score = Math.min(state.scores[t], WIN_SCORE);
+  const cells = Array.from({ length: WIN_SCORE }, (_, i) => `<i class="${i < score ? 'on' : ''}"></i>`).join('');
+  const active = actingTeam() === t ? ' active' : '';
+  return `<div class="meter${active}" style="--team:${color(t).hex}" role="img" aria-label="${color(t).name} ${score} of ${WIN_SCORE}">
+    <div class="cells">${cells}</div><span class="tname">${color(t).name}</span></div>`;
 }
 
 function labels(): string {
@@ -56,10 +57,9 @@ function labels(): string {
 }
 
 function topbar(): string {
-  return `<header><h1>wavelengths-with-matt</h1>
-    <div class="scores">${scoreboard()}<span class="goal">first to ${WIN_SCORE}</span></div>
-    <div class="tools"><button id="mute" class="ghost" aria-pressed="${state.muted}">${state.muted ? '🔇 Sound off' : '🔊 Sound on'}</button>
-    <button id="newgame" class="ghost">New game</button></div></header>`;
+  return `<header>
+    <div class="tools"><button id="mute" class="icon" aria-label="${state.muted ? 'Sound off' : 'Sound on'}" title="${state.muted ? 'Sound off' : 'Sound on'}">${state.muted ? ICON.off : ICON.on}</button>
+    <button id="newgame">New game</button></div></header>`;
 }
 
 function setupView(): string {
@@ -69,8 +69,7 @@ function setupView(): string {
     return `<button class="swatch${sel ? ' sel' : ''}" data-team="${t}" data-color="${c.id}" ${taken ? 'disabled' : ''}
       style="background:${c.hex}" aria-label="${c.name}" aria-pressed="${sel}"><span>${c.name}</span></button>`;
   }).join('')}</div></div>`;
-  return `<main class="setup"><h2>Pick your team colours</h2>${picker(0)}${picker(1)}
-    <p class="hint">${color(0).name} goes first. Play on one screen while on a call.</p>
+  return `<main class="setup">${picker(0)}${picker(1)}
     <button id="start" class="primary">Start game</button></main>`;
 }
 
@@ -85,46 +84,52 @@ function gameView(): string {
   const dial = dialSVG({ showTarget, target: state.target, covered: p !== 'psychic', guess });
   let panel = '';
   if (p === 'ready') {
-    panel = `<div class="panel"><p><b>Everyone except the Psychic: close your eyes.</b></p>
-      <button id="reveal" class="primary">I'm the Psychic: show me the target</button>
-      <button id="reroll" class="ghost">Different card</button></div>`;
+    panel = `<div class="panel">
+      <button id="reveal" class="primary" style="--team:${color(state.turn).hex}">I'm the Psychic</button>
+      <button id="reroll" class="icon" aria-label="New card" title="New card">${ICON.shuffle}</button></div>`;
   } else if (p === 'psychic') {
-    panel = `<div class="panel"><label for="clue">Your clue (say it out loud to your team after hiding)</label>
-      <input id="clue" maxlength="80" autocomplete="off" value="${esc(state.clue)}" placeholder="One clue, no numbers or spectrum words">
-      <button id="hide" class="primary" ${state.clue.trim() ? '' : 'disabled'}>Hide target &amp; chime</button></div>`;
+    panel = `<div class="panel">
+      <input id="clue" aria-label="Clue" maxlength="80" autocomplete="off" value="${esc(state.clue)}" placeholder="Clue">
+      <button id="hide" class="primary" ${state.clue.trim() ? '' : 'disabled'}>Hide</button></div>`;
   } else if (p === 'guess') {
     panel = `${cluePanel()}<div class="panel nudge">
       <button data-step="-5" aria-label="Move left a lot">◀◀</button><button data-step="-1" aria-label="Move left">◀</button>
       <button id="lock" class="primary">Lock in</button>
-      <button data-step="1" aria-label="Move right">▶</button><button data-step="5" aria-label="Move right a lot">▶▶</button></div>
-      <p class="hint">Drag the needle, or use the arrow buttons or keys.</p>`;
+      <button data-step="1" aria-label="Move right">▶</button><button data-step="5" aria-label="Move right a lot">▶▶</button></div>`;
   } else if (p === 'bet') {
     panel = `${cluePanel()}<div class="panel bet">
-      <button data-bet="left" class="primary">◀ Left of the needle</button>
-      <button data-bet="right" class="primary">Right of the needle ▶</button></div>`;
+      <button data-bet="left" class="primary">◀ Left</button>
+      <button data-bet="right" class="primary">Right ▶</button></div>`;
   } else if (p === 'reveal' && state.result) {
     const r = state.result;
     const t = state.turn;
     panel = `${cluePanel()}<div class="panel results">
-      <p><b>${r.guessPoints > 0 ? `+${r.guessPoints} for ${color(t).name}` : `No points for ${color(t).name}`}</b>
-        ${r.guessPoints === 4 ? ' — bullseye!' : ''}</p>
-      <p>${color(other(t)).name} bet ${state.bet}: ${r.betCorrect ? `correct, +1 for ${color(other(t)).name}` : 'wrong, no point'}.</p>
-      <button id="next" class="primary">Next turn</button></div>`;
+      <p><b>${color(t).name} +${r.guessPoints}${r.guessPoints === 4 ? ' 🎯' : ''}</b></p>
+      <p>${color(other(t)).name} +${r.betCorrect ? 1 : 0}</p>
+      <button id="next" class="primary">Next</button></div>`;
   }
-  return `<main>${banner()}${labels()}<div class="dialwrap">${dial}</div>${panel}</main>`;
+  const mainHtml = `<main>${lastChance()}${labels()}<div class="dialwrap">${dial}</div>${panel}</main>`;
+  return `<div class="board">${meter(0)}${mainHtml}${meter(1)}</div>`;
 }
 
 function gameoverView(): string {
   const w = state.winner as Team;
-  return `<main class="over" style="--team:${color(w).hex}"><h2>${color(w).name} team wins!</h2>
+  return `<main class="over" style="--team:${color(w).hex}"><h2>${color(w).name} wins</h2>
     <p>${state.scores[0]} – ${state.scores[1]}</p><button id="again" class="primary">Play again</button></main>`;
 }
 
 function render(): void {
   save();
+  const playing = state.phase !== 'setup';
+  const who = state.phase === 'gameover' ? (state.winner as Team) : actingTeam();
+  document.body.style.setProperty('--actor', playing ? color(who).hex : '');
+  document.body.classList.toggle('has-strip', playing);
   document.body.classList.toggle('phase-psychic', state.phase === 'psychic');
   const body = state.phase === 'setup' ? setupView() : state.phase === 'gameover' ? gameoverView() : gameView();
-  app.innerHTML = topbar() + body;
+  const strip = playing
+    ? `<div class="strip">${color(who).name}${state.phase === 'gameover' ? ' wins' : "'s turn"}</div>`
+    : '';
+  app.innerHTML = strip + topbar() + body;
   wire();
   if (state.phase === 'reveal') {
     // Open the cover on the next frame so the CSS transition plays.
@@ -133,11 +138,10 @@ function render(): void {
 }
 
 function setGuess(v: number): void {
-  state.guess = Math.max(0, Math.min(100, v));
-  const p = polar(state.guess, 172);
-  const n = document.getElementById('needle');
-  n?.setAttribute('x2', String(p.x));
-  n?.setAttribute('y2', String(p.y));
+  const next = Math.max(0, Math.min(100, v));
+  if (next !== state.guess) click(state.muted);
+  state.guess = next;
+  setNeedle(state.guess);
   save();
 }
 

@@ -4,6 +4,8 @@ const CX = 200;
 const CY = 200;
 const R = 180;
 
+const LEN = 156;
+
 /** Dial value 0 (far left) to 100 (far right) -> a point at radius r. */
 export function polar(value: number, r: number): { x: number; y: number } {
   const a = Math.PI * (1 - value / 100);
@@ -25,18 +27,20 @@ export interface DialView {
   guess: number | null;
 }
 
-const BAND_FILL: Record<number, string> = { 4: '#d6453d', 3: '#ee9b3a', 2: '#f3cf6b' };
+/** Tapered blade pointing straight up from the hub; rotated into place by `turn`. */
+const NEEDLE = `<polygon points="${CX - 15},${CY} ${CX + 15},${CY} ${CX},${CY - LEN}"/><circle cx="${CX}" cy="${CY}" r="30"/>`;
+
+const turn = (value: number) => `rotate(${(value - 50) * 1.8} ${CX} ${CY})`;
 
 export function dialSVG(v: DialView): string {
+  const shape = (a: number, b: number) => wedge(a, b, R);
   let bands = '';
   if (v.showTarget) {
     for (const b of [...BANDS].reverse()) {
-      bands += `<path d="${wedge(v.target - b.half, v.target + b.half, R)}" fill="${BAND_FILL[b.points]}"/>`;
+      bands += `<path d="${shape(v.target - b.half, v.target + b.half)}" class="b${b.points}"/>`;
     }
-    for (const b of BANDS) {
-      const p = polar(v.target, R * 0.82);
-      if (b.points === 4) bands += `<text x="${p.x}" y="${p.y}" class="band-label">4</text>`;
-    }
+    const p = polar(v.target, R * 0.82);
+    bands += `<text x="${p.x}" y="${p.y}" class="band-label">4</text>`;
   }
   let ticks = '';
   for (let i = 0; i <= 10; i++) {
@@ -44,25 +48,27 @@ export function dialSVG(v: DialView): string {
     const b = polar(i * 10, R - (i % 5 === 0 ? 14 : 8));
     ticks += `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" class="tick"/>`;
   }
-  const needle = v.guess === null ? '' : (() => {
-    const p = polar(v.guess, R - 8);
-    return `<line id="needle" x1="${CX}" y1="${CY}" x2="${p.x}" y2="${p.y}"/><circle cx="${CX}" cy="${CY}" r="16" class="hub"/>`;
-  })();
-  return `<svg id="dial" viewBox="0 0 400 215" role="img" aria-label="Spectrum dial">
-    <path d="${wedge(0, 100, R)}" class="face"/>
+  const needle = v.guess === null ? '' : `<g id="needle" transform="${turn(v.guess)}">${NEEDLE}</g>`;
+  return `<svg id="dial" viewBox="0 0 400 240" role="img" aria-label="Spectrum dial">
+    <path d="${shape(0, 100)}" class="face"/>
     ${bands}
     ${ticks}
-    <path d="${wedge(0, 100, R)}" class="cover${v.covered ? '' : ' open'}" style="transform-origin:${CX}px ${CY}px"/>
-    <path d="${wedge(0, 100, R)}" class="rim"/>
+    <path d="${shape(0, 100)}" class="cover${v.covered ? '' : ' open'}" style="transform-origin:${CX}px ${CY}px"/>
+    <path d="${shape(0, 100)}" class="rim"/>
     ${needle}
   </svg>`;
+}
+
+/** Turns the needle without re-rendering. */
+export function setNeedle(value: number): void {
+  document.getElementById('needle')?.setAttribute('transform', turn(value));
 }
 
 /** Converts a pointer position to a 0-100 dial value. */
 export function valueFromPointer(svg: SVGSVGElement, clientX: number, clientY: number): number {
   const rect = svg.getBoundingClientRect();
   const x = ((clientX - rect.left) / rect.width) * 400;
-  const y = ((clientY - rect.top) / rect.height) * 215;
+  const y = ((clientY - rect.top) / rect.height) * 240;
   const dx = x - CX;
   const dy = CY - y;
   if (dy <= 0) return dx < 0 ? 0 : 100;
